@@ -86,47 +86,197 @@ abstract class ArchonObject
     }
 
    /**
-    * Convert bbcode to xml for ASpace. Assumes the bbcode will be sent after being encoded in json.
-    * This new version fixes the inconsistencies and errors of the original bbcode_to_html function.
+    * Convert the BBCode in a single plain (not JSON-encoded) string to EAD markup for ASpace.
+    *
+    * Each pattern only ever sees one field value, so a tag can never pair with a tag in another
+    * field or record. Unmatched markers (e.g. "[i]" used as a page numeral, "[B]" meaning box)
+    * are left literal and logged. If the converted result is not well-formed (crossed or
+    * unbalanced tags), the original unconverted string is returned and the reason is logged.
     *
     * @param string $bbtext
+    * @param string $context Where the string came from (record type, ID, field), used in log messages
     * @return string
     */
-   public function bbcode_to_html($bbtext)
+   public function bbcode_to_html($bbtext, $context = '')
    {
-      $patterns = [
-          "/\[i\](.*?)\[\\\\\/i\]/i"              => "<emph render='italic'>%1</emph>",
-          "/\[b\](.*?)\[\\\\\/b\]/i"              => "<emph render='bold'>%1</emph>",
-          "/\[u\](.*?)\[\\\\\/u\]/i"              => "<emph render='underline'>%1</emph>",
-          "/\[sup\](.*?)\[\\\\\/sup\]/i"          => "<emph render='super'>%1</emph>",
-          "/\[sub\](.*?)\[\\\\\/sub\]/i"          => "<emph render='sub'>%1</emph>",
-
-         // [url=http://example.com]Text[/url]          => "<extref href='http://example.com'>Text</extref>",
-          "/\[url=(https?:\/\/[^\]]+)\](.*?)\[\\\\\/url\]/i" => "<extref href='%1'>%2</extref>",
-
-         // [url=mailto:someone@example.com]Text[/url]  => "<extref href='mailto:someone@example.com'>Text</extref>",
-          "/\[url=mailto:([^\]]+)\](.*?)\[\\\\\/url\]/i"     => "<extref href='mailto:%1'>%2</extref>",
-
-         // [email=someone@example.com]Label[/email]    => "<extref href='mailto:someone@example.com'>Label</extref>",
-          "/\[e?mail=(.*?)\](.*?)\[\\\\\/e?mail\]/i"         => "<extref href='mailto:%1'>%2</extref>",
-
-         //[email]someone@example.com[/email]           => "<extref href='mailto:someone@example.com">someone@example.com</extref>",
-          "/\[e?mail\](.*?)\[\\\\\/e?mail\]/i"               => "<extref href='mailto:%1'>%1</extref>",
-      ];
-
-      foreach ($patterns as $pattern => $template) {
-         $bbtext = preg_replace_callback($pattern, function($match) use ($template) {
-            $replaced = $template;
-            foreach ($match as $index => $value) {
-               if ($index === 0) continue; // Skip the full match
-               $escaped = preg_replace('/&(?!amp;)/', '&amp;', $value);
-               $replaced = str_replace("%$index", $escaped, $replaced);
-            }
-            return $replaced;
-         }, $bbtext);
+      if(!is_string($bbtext) || strpos($bbtext, '[') === false)
+      {
+         return $bbtext;
       }
 
-      return $bbtext;
+      // Closing tags carry their type ("</emph#bold>") until validated, so crossed tags such as
+      // "[b]x[i]y[/b]z[/i]" can be detected; they are normalised to </emph> / </extref> afterwards.
+      $patterns = [
+          "/\[i\](.*?)\[\/i\]/is"              => "<emph render='italic'>%1</emph#italic>",
+          "/\[b\](.*?)\[\/b\]/is"              => "<emph render='bold'>%1</emph#bold>",
+          "/\[u\](.*?)\[\/u\]/is"              => "<emph render='underline'>%1</emph#underline>",
+          "/\[sup\](.*?)\[\/sup\]/is"          => "<emph render='super'>%1</emph#super>",
+          "/\[sub\](.*?)\[\/sub\]/is"          => "<emph render='sub'>%1</emph#sub>",
+
+         // [url=http://example.com]Text[/url]          => "<extref href='http://example.com'>Text</extref>",
+          "/\[url=(https?:\/\/[^\]]+)\](.*?)\[\/url\]/is" => "<extref href='%1'>%2</extref#link>",
+
+         // [url=mailto:someone@example.com]Text[/url]  => "<extref href='mailto:someone@example.com'>Text</extref>",
+          "/\[url=mailto:([^\]]+)\](.*?)\[\/url\]/is"     => "<extref href='mailto:%1'>%2</extref#link>",
+
+         // [email=someone@example.com]Label[/email]    => "<extref href='mailto:someone@example.com'>Label</extref>",
+          "/\[e?mail=([^\]]+)\](.*?)\[\/e?mail\]/is"      => "<extref href='mailto:%1'>%2</extref#link>",
+
+         //[email]someone@example.com[/email]           => "<extref href='mailto:someone@example.com">someone@example.com</extref>",
+          "/\[e?mail\](.*?)\[\/e?mail\]/is"               => "<extref href='mailto:%1'>%1</extref#link>",
+      ];
+
+      $converted = $bbtext;
+      foreach ($patterns as $pattern => $template) {
+         $converted = preg_replace_callback($pattern, function($match) use ($template) {
+            $substitutions = [];
+            foreach ($match as $index => $value) {
+               if ($index === 0) continue; // Skip the full match
+               $substitutions["%$index"] = preg_replace('/&(?!amp;)/', '&amp;', $value);
+            }
+            return strtr($template, $substitutions);
+         }, $converted);
+      }
+
+      $where = ($context !== '' ? $context : 'unknown location');
+
+      $problem = $this->findBBCodeMarkupProblem($converted);
+      if($problem !== null)
+      {
+         $this->logBBCodeIssue("Archon BBCode conversion: malformed BBCode in {$where}: {$problem}; "
+            . "left the field unconverted (literal BBCode). Excerpt: " . $this->bbcodeExcerpt($bbtext));
+         return $bbtext;
+      }
+
+      $converted = preg_replace(['/<\/emph#\w+>/', '/<\/extref#\w+>/'], ['</emph>', '</extref>'], $converted);
+
+      if(preg_match_all('/\[\/?(?:i|b|u|sup|sub|url|e?mail)(?:=[^\]\s]{0,60}\]?|\])/i', $converted, $leftovers, PREG_OFFSET_CAPTURE))
+      {
+         $markers = array_unique(array_map(function($m) { return $m[0]; }, $leftovers[0]));
+         $this->logBBCodeIssue("Archon BBCode conversion: unmatched BBCode marker(s) " . implode(' ', $markers)
+            . " in {$where} left as literal text. Excerpt: " . $this->bbcodeExcerpt($converted, $leftovers[0][0][1]));
+      }
+
+      return $converted;
+   }
+
+   /**
+    * Convert the BBCode in every string value of $data, then JSON-encode it.
+    *
+    * Conversion is done per value, before encoding, so that BBCode can never be paired across
+    * JSON string, field or record boundaries (as happened when the whole encoded batch was converted).
+    *
+    * @param mixed $data Array of records (keyed by ID, or containing an 'ID' field)
+    * @param string $recordType Used in log messages, e.g. 'CollectionContent'
+    * @return string
+    */
+   public function bbcode_json_encode($data, $recordType = 'record')
+   {
+      if(is_array($data))
+      {
+         foreach($data as $key => $record)
+         {
+            $recordID = (is_array($record) && isset($record['ID']) && is_scalar($record['ID'])) ? $record['ID'] : $key;
+            $data[$key] = is_array($record)
+               ? $this->convertBBCodeRecursive($record, "{$recordType} ID {$recordID}", '')
+               : $this->bbcode_to_html($record, "{$recordType} ID {$recordID}");
+         }
+      }
+      else
+      {
+         $data = $this->bbcode_to_html($data, $recordType);
+      }
+
+      // json_encode escapes "/" as "\/"; keep closing tags unescaped as the API has always emitted them.
+      return str_replace(['<\/emph>', '<\/extref>'], ['</emph>', '</extref>'], json_encode($data));
+   }
+
+   private function convertBBCodeRecursive($value, $recordContext, $fieldPath)
+   {
+      if(is_array($value))
+      {
+         foreach($value as $key => $child)
+         {
+            $value[$key] = $this->convertBBCodeRecursive($child, $recordContext, ($fieldPath === '' ? $key : "{$fieldPath}.{$key}"));
+         }
+         return $value;
+      }
+
+      return $this->bbcode_to_html($value, ($fieldPath === '' ? $recordContext : "{$recordContext}, field {$fieldPath}"));
+   }
+
+   /**
+    * Check the emph/extref structure of converted text.
+    *
+    * @param string $markup
+    * @return string|null Description of the first problem found, or null if well-formed
+    */
+   private function findBBCodeMarkupProblem($markup)
+   {
+      preg_match_all('/<(\/?)(emph|extref)(?:#(\w+))?((?:\s[^>]*)?)>/i', $markup, $tags, PREG_SET_ORDER);
+
+      $stack = [];
+      foreach($tags as $tag)
+      {
+         $element = strtolower($tag[2]);
+         if($tag[1] === '')
+         {
+            $type = 'link';
+            if($element == 'emph')
+            {
+               $type = preg_match("/render\s*=\s*['\"]?(\w+)/i", $tag[4], $render) ? strtolower($render[1]) : '';
+            }
+            $stack[] = [$element, $type];
+            continue;
+         }
+
+         $type = isset($tag[3]) && $tag[3] !== '' ? $tag[3] : null;
+         $label = $this->bbcodeTagLabel($element, $type);
+         if(empty($stack))
+         {
+            return "stray closing tag for {$label} with no matching opening tag";
+         }
+         list($openElement, $openType) = array_pop($stack);
+         if($openElement !== $element || ($type !== null && $openType !== $type))
+         {
+            return "tags overlap: {$label} closes while " . $this->bbcodeTagLabel($openElement, $openType) . " is still open";
+         }
+      }
+
+      if(!empty($stack))
+      {
+         list($openElement, $openType) = array_pop($stack);
+         return $this->bbcodeTagLabel($openElement, $openType) . " is left open";
+      }
+
+      return null;
+   }
+
+   private function bbcodeTagLabel($element, $type)
+   {
+      $names = ['italic' => '[i]', 'bold' => '[b]', 'underline' => '[u]', 'super' => '[sup]', 'sub' => '[sub]', 'link' => '[url]/[email]'];
+      return ($type !== null && isset($names[$type])) ? "{$names[$type]} (<{$element}>)" : "<{$element}>";
+   }
+
+   private function bbcodeExcerpt($text, $offset = null)
+   {
+      if($offset === null)
+      {
+         $offset = preg_match('/\[\/?(?:i|b|u|sup|sub|url|e?mail)\b/i', $text, $m, PREG_OFFSET_CAPTURE) ? $m[0][1] : 0;
+      }
+      $start = max(0, $offset - 40);
+      $excerpt = substr($text, $start, 120);
+      return '"' . ($start > 0 ? '...' : '') . preg_replace('/\s+/', ' ', $excerpt) . (($start + 120) < strlen($text) ? '...' : '') . '"';
+   }
+
+   /**
+    * Report a BBCode conversion issue. Separate method so tests can capture messages.
+    *
+    * @param string $message
+    */
+   protected function logBBCodeIssue($message)
+   {
+      error_log($message);
    }
 
 

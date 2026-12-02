@@ -2,9 +2,14 @@
 require_once 'packages/core/lib/archonobject.inc.php';
 
 class TestArchonObject extends ArchonObject {
+    public $logged = [];
     public function __construct() {
     }
+    protected function logBBCodeIssue($message) {
+        $this->logged[] = $message;
+    }
 };
+$failures = 0;
 $test_instance = new TestArchonObject();
 
 $expectedTransforms =
@@ -35,7 +40,7 @@ $expectedTransforms =
 echo("<p><b>bbcode to xml (revised)</b></p>");
 foreach($expectedTransforms as $name => $test) {
     $in = $test[0];
-    $out = $test_instance->bbcode_to_html(json_encode($in));
+    $out = $test_instance->bbcode_json_encode($in);
     $expected = '"'.$test[1].'"';
     $differences = strcmp($out, $expected);
     if($differences) {
@@ -43,6 +48,7 @@ foreach($expectedTransforms as $name => $test) {
         echo "Input: " . $in . "\n<br>";
         echo "Expected: " . htmlentities($expected) . "\n<br>";
         echo "Output: " . htmlentities($out) . "\n\n<br><br>";
+        $failures++;
     } else {
         echo "Success: BBCode $name converted correctly.\n<br>";
     }
@@ -62,4 +68,108 @@ foreach($expectedTransforms as $name => $test) {
     } else {
         echo "Success: BBCode $name converted correctly.\n<br>";
     }
+}
+
+// Batch conversion: several records json-encoded together, as the API list templates do.
+// BBCode must never pair across field or record boundaries.
+function check_batch($test_instance, $name, $records, $expectedFields, $expectedLogs, &$failures) {
+    $test_instance->logged = [];
+    $out = $test_instance->bbcode_json_encode($records, 'CollectionContent');
+    $decoded = json_decode($out, true);
+    $errors = [];
+    if(!is_array($decoded)) {
+        $errors[] = "Output is not valid JSON: " . htmlentities($out);
+    } else {
+        foreach($expectedFields as $id => $fields) {
+            foreach($fields as $field => $expected) {
+                $actual = $decoded[$id][$field];
+                if($actual !== $expected) {
+                    $errors[] = "Record $id field $field: expected " . htmlentities($expected) . " got " . htmlentities($actual);
+                }
+            }
+        }
+    }
+    $log = implode("\n", $test_instance->logged);
+    foreach($expectedLogs as $fragment) {
+        if(strpos($log, $fragment) === false) {
+            $errors[] = "Expected log message containing " . htmlentities($fragment) . "; log was: " . htmlentities($log);
+        }
+    }
+    if($errors) {
+        echo "Error: $name\n<br>" . implode("\n<br>", $errors) . "\n\n<br><br>";
+        $failures++;
+    } else {
+        echo "Success: $name\n<br>";
+    }
+}
+
+echo("<p><b>bbcode to xml (batch of records)</b></p>");
+
+// Harry Partch Estate Archive (collection 13453): unclosed [i] markers used to pair with
+// [/i] in later records, leaving an unclosed <emph> in one folder and a stray </emph> in the next.
+check_batch($test_instance, "Partch folders: literal [i] does not pair across records",
+    [
+        1 => ['ID' => '1', 'Title' => 'Folder 1', 'Description' => 'Score, performed at Tanglewood, [i] plus 13 pages'],
+        2 => ['ID' => '2', 'Title' => 'Folder 2', 'Description' => 'Essay, reprinted in [i]Bitter Music[/i]'],
+        3 => ['ID' => '3', 'Title' => 'Folder 3', 'Description' => 'Contents: p. [i], dedication; p. 1-20, text'],
+        4 => ['ID' => '4', 'Title' => 'Folder 4', 'Description' => 'Program for [i]Delusion of the Fury[/i], 1969'],
+    ],
+    [
+        1 => ['Description' => 'Score, performed at Tanglewood, [i] plus 13 pages'],
+        2 => ['Description' => "Essay, reprinted in <emph render='italic'>Bitter Music</emph>"],
+        3 => ['Description' => 'Contents: p. [i], dedication; p. 1-20, text'],
+        4 => ['Description' => "Program for <emph render='italic'>Delusion of the Fury</emph>, 1969"],
+    ],
+    ["CollectionContent ID 1, field Description", "CollectionContent ID 3, field Description", "[i]"],
+    $failures);
+
+check_batch($test_instance, "Tags do not pair across fields of the same record, url/email stay in their field",
+    [
+        7 => ['ID' => '7', 'Title' => 'See [url=http://example.com', 'Description' => 'x]link[/url] and [email=a@b.org', 'Notes' => [['Content' => 'y]mail[/email] [b]bold[/b]']]],
+    ],
+    [
+        7 => ['Title' => 'See [url=http://example.com', 'Description' => 'x]link[/url] and [email=a@b.org'],
+    ],
+    ["CollectionContent ID 7, field Title"],
+    $failures);
+
+check_batch($test_instance, "Nested tags and escaped quotes within a batch",
+    [
+        5 => ['ID' => '5', 'Description' => '[b]"Bold" and [i]italic[/i][/b] [url=https://example.com/?a=1&b=2]"x"[/url]'],
+        6 => ['ID' => '6', 'Description' => 'CO[sub]2[/sub], 21[sup]st[/sup]'],
+    ],
+    [
+        5 => ['Description' => "<emph render='bold'>\"Bold\" and <emph render='italic'>italic</emph></emph> <extref href='https://example.com/?a=1&amp;b=2'>\"x\"</extref>"],
+        6 => ['Description' => "CO<emph render='sub'>2</emph>, 21<emph render='super'>st</emph>"],
+    ],
+    [],
+    $failures);
+
+// Malformed BBCode: overlapping tags would produce mis-nested markup, so the field is left as
+// literal BBCode (no worse than the input) and the problem is logged with its location.
+check_batch($test_instance, "Malformed (overlapping) BBCode falls back to literal text and is logged",
+    [
+        8 => ['ID' => '8', 'Description' => '[b]Bold [i]overlap[/b] text[/i]'],
+        9 => ['ID' => '9', 'Description' => '[i]fine[/i]'],
+    ],
+    [
+        8 => ['Description' => '[b]Bold [i]overlap[/b] text[/i]'],
+        9 => ['Description' => "<emph render='italic'>fine</emph>"],
+    ],
+    ["malformed BBCode in CollectionContent ID 8, field Description", "tags overlap", "[b]Bold [i]overlap"],
+    $failures);
+
+check_batch($test_instance, "Pre-existing unbalanced markup falls back to literal text and is logged",
+    [
+        10 => ['ID' => '10', 'Description' => 'Stray </emph> then [b]bold[/b]'],
+    ],
+    [
+        10 => ['Description' => 'Stray </emph> then [b]bold[/b]'],
+    ],
+    ["CollectionContent ID 10, field Description", "stray closing tag"],
+    $failures);
+
+echo "\n<p><b>" . ($failures ? "$failures test(s) FAILED" : "All revised/batch tests passed") . "</b></p>\n";
+if(PHP_SAPI === 'cli') {
+    exit($failures ? 1 : 0);
 }
