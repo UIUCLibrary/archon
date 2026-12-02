@@ -874,8 +874,16 @@ abstract class Collections_Collection
         }
         
         $this->Content = array();
+        
+        $countOfCollContent = $this->countContent();
+        if($countOfCollContent < 100) {
+         $rowLimit = $countOfCollContent;
+        } else {
+         $rowLimit = 100;
+        }
+
 		$query = "SELECT tblCollections_Content.* FROM tblCollections_Content JOIN tblCollections_LevelContainers on tblCollections_LevelContainers.ID = tblCollections_Content.LevelContainerID WHERE tblCollections_Content.CollectionID = ". $this->ID . " ORDER BY tblCollections_Content.ParentID, tblCollections_Content.SortOrder";
-		$_ARCHON->mdb2->setLimit(100,$offset);	
+		$_ARCHON->mdb2->setLimit($rowLimit,$offset);	
         $result = $_ARCHON->mdb2->query($query);
         if(pear_isError($result))
         {
