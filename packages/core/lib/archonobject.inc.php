@@ -116,10 +116,6 @@ abstract class ArchonObject
          // [url=http://example.com]Text[/url]          => "<extref href='http://example.com'>Text</extref>",
           "/\[url=(https?:\/\/[^\]]+)\](.*?)\[\/url\]/is" => "<extref href='%1'>%2</extref#link>",
 
-          //remove jumplinks
-          // [url=#ftn]Text[/url]          => "Text",
-          "/\[url=(#[^\]]+)\](.*?)\[\/url\]/is" => "%2",
-
          // [url=mailto:someone@example.com]Text[/url]  => "<extref href='mailto:someone@example.com'>Text</extref>",
           "/\[url=mailto:([^\]]+)\](.*?)\[\/url\]/is"     => "<extref href='mailto:%1'>%2</extref#link>",
 
@@ -142,6 +138,17 @@ abstract class ArchonObject
          }, $converted);
       }
 
+      // Any other link (e.g. [url=#_ftn1] footnote jump links, relative paths, ftp://, plain [url]X[/url])
+      // can't be used in ASpace, so keep only its text. Each removal is logged so the href can be recovered.
+      $removedLinks = [];
+      $converted = preg_replace_callback(
+         ["/\[url=([^\]]+)\](.*?)\[\/url\]/is", "/\[url\](.*?)\[\/url\]/is"],
+         function($match) use (&$removedLinks) {
+            $text = isset($match[2]) ? $match[2] : $match[1];
+            $removedLinks[] = [$match[1], $text];
+            return preg_replace('/&(?!amp;)/', '&amp;', $text);
+         }, $converted);
+
       $where = ($context !== '' ? $context : 'unknown location');
 
       $problem = $this->findBBCodeMarkupProblem($converted);
@@ -150,6 +157,12 @@ abstract class ArchonObject
          $this->logBBCodeIssue("Archon BBCode conversion: malformed BBCode in {$where}: {$problem}; "
             . "left the field unconverted (literal BBCode). Excerpt: " . $this->bbcodeExcerpt($bbtext));
          return $bbtext;
+      }
+
+      foreach($removedLinks as $link)
+      {
+         $this->logBBCodeIssue("Archon BBCode conversion: link removed (unsupported href \"{$link[0]}\") in {$where}; "
+            . "kept text " . $this->bbcodeExcerpt($link[1], 0));
       }
 
       $converted = preg_replace(['/<\/emph#\w+>/', '/<\/extref#\w+>/'], ['</emph>', '</extref>'], $converted);

@@ -169,6 +169,34 @@ check_batch($test_instance, "Pre-existing unbalanced markup falls back to litera
     ["CollectionContent ID 10, field Description", "stray closing tag"],
     $failures);
 
+// Unsupported links (footnote jump links, relative paths, ftp) keep only their text, and each
+// removal is logged with the dropped href so it can be cleaned up by hand.
+check_batch($test_instance, "Unsupported links keep their text and each removal is logged",
+    [
+        20 => ['ID' => '20', 'Description' => 'See note[url=#_ftn1][1][/url] in [i]Genesis of a Music[/i].'],
+        21 => ['ID' => '21', 'UseRestrictions' => 'Contact [url=../ReproductionServices.htm]Reproduction Services[/url] or [url=../../index.php?p=digitallibrary/digitalcontent&id=5748]0004874.tiff[/url]'],
+        22 => ['ID' => '22', 'Description' => 'Mirror at [url=ftp://ftp.example.org/pub]ftp site[/url]; also [url]www.example.org[/url]'],
+        23 => ['ID' => '23', 'Description' => '[url=https://example.com]kept link[/url]'],
+    ],
+    [
+        20 => ['Description' => "See note[1] in <emph render='italic'>Genesis of a Music</emph>."],
+        21 => ['UseRestrictions' => 'Contact Reproduction Services or 0004874.tiff'],
+        22 => ['Description' => 'Mirror at ftp site; also www.example.org'],
+        23 => ['Description' => "<extref href='https://example.com'>kept link</extref>"],
+    ],
+    [
+        'link removed (unsupported href "#_ftn1") in CollectionContent ID 20, field Description; kept text "[1]"',
+        'link removed (unsupported href "../ReproductionServices.htm") in CollectionContent ID 21, field UseRestrictions; kept text "Reproduction Services"',
+        'link removed (unsupported href "../../index.php?p=digitallibrary/digitalcontent&id=5748") in CollectionContent ID 21, field UseRestrictions; kept text "0004874.tiff"',
+        'link removed (unsupported href "ftp://ftp.example.org/pub") in CollectionContent ID 22, field Description; kept text "ftp site"',
+        'link removed (unsupported href "www.example.org") in CollectionContent ID 22, field Description; kept text "www.example.org"',
+    ],
+    $failures);
+if(count($test_instance->logged) !== 5) {
+    echo "Error: expected exactly 5 log lines (one per removed link, none for unmatched markers), got " . count($test_instance->logged) . ": " . htmlentities(implode("\n", $test_instance->logged)) . "\n<br>";
+    $failures++;
+}
+
 echo "\n<p><b>" . ($failures ? "$failures test(s) FAILED" : "All revised/batch tests passed") . "</b></p>\n";
 if(PHP_SAPI === 'cli') {
     exit($failures ? 1 : 0);
