@@ -116,6 +116,10 @@ abstract class ArchonObject
          // [url=http://example.com]Text[/url]          => "<extref href='http://example.com'>Text</extref>",
           "/\[url=(https?:\/\/[^\]]+)\](.*?)\[\/url\]/is" => "<extref href='%1'>%2</extref#link>",
 
+          //remove jumplinks
+          // [url=#ftn]Text[/url]          => "Text",
+          "/\[url=(#[^\]]+)\](.*?)\[\/url\]/is" => "%2",
+
          // [url=mailto:someone@example.com]Text[/url]  => "<extref href='mailto:someone@example.com'>Text</extref>",
           "/\[url=mailto:([^\]]+)\](.*?)\[\/url\]/is"     => "<extref href='mailto:%1'>%2</extref#link>",
 
