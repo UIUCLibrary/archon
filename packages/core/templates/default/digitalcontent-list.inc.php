@@ -12,7 +12,7 @@ if ($_ARCHON->Security->Session->verifysession($session)){
 
         // pulls Batches of 100 across
 
-                $arrDigitalContent = $_ARCHON->getAllDigitalContent();        
+                $arrDigitalContent = $_ARCHON->getAllDigitalContent(false, false, "ID");        
                 $arrDigitalContentbatch = (array_slice($arrDigitalContent,$start-1,100,true));
 				header('HTTP/1.0 200 Created');				
 				if (empty($arrDigitalContentbatch)) {

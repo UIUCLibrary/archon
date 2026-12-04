@@ -244,12 +244,16 @@ abstract class DigitalLibrary_Archon
     * 0 (representing numeric characters) and the lowercase characters a-z.
     * Each of those arrays will contain a sorted set of DigitalContent objects, with
     * the DigitalContent's IDs as keys.
+    * 
+    * Set $BrowseBy to "ID" (or some other unique value) instead of "Title" in order 
+    * to ensure consistent order for repeat calls when $MakeIntoIndex is false.
     *
     * @param boolean $MakeIntoIndex[optional]
     * @param boolean $ExcludeNoDefaultAccessLevelContent[optional]
+    * @param string $BrowseBy
     * @return DigitalContent[]
     */
-   public function getAllDigitalContent($MakeIntoIndex = false, $ExcludeNotBrowsableContent = false)// $ExcludeNoDefaultAccessLevelContent = false)
+   public function getAllDigitalContent($MakeIntoIndex = false, $ExcludeNotBrowsableContent = false, $BrowseBy = "Title")// $ExcludeNoDefaultAccessLevelContent = false)
    {
       if(!$this->Security->verifyPermissions(MODULE_DIGITALLIBRARY, READ))
       {
@@ -267,7 +271,7 @@ abstract class DigitalLibrary_Archon
          $ConditionsAND .= 'Browsable = 1';
       }
 
-      $arrDigitalContent = $this->loadTable("tblDigitalLibrary_DigitalContent", "DigitalContent", "Title", $ConditionsAND);
+      $arrDigitalContent = $this->loadTable("tblDigitalLibrary_DigitalContent", "DigitalContent", $BrowseBy, $ConditionsAND);
 
       if($MakeIntoIndex)
       {
